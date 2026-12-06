@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 class PhysicsSystem(ABC):
 
     @abstractmethod
-    def residuals(self, coordinates: torch.Tensor, prediction: torch.Tensor, nut_values: torch.Tensor):
+    def residuals(self, derivatives, *, coefficients=None):
         raise NotImplementedError
 
     @staticmethod

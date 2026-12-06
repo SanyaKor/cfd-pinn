@@ -29,17 +29,12 @@ def benchmark(output, *,
               physics="on",
               bc="both",
               simulations=8,
-              batch_size=None,
-              derivatives=None):
+              batch_size=None):
 
     copies = simulations
     batch_size = config.SIMULATIONS_PER_BATCH if batch_size is None else batch_size
     if copies < 1 or batch_size < 1:
         raise ValueError('simulations and batch-size must be positive')
-    if derivatives not in (None, 'autograd', 'jvp'):
-        raise ValueError('derivatives must be autograd or jvp')
-    use_jvp = getattr(config, 'USE_JVP', False) if derivatives is None else derivatives == 'jvp'
-
     if epochs < 1 or warmup < 1 or repeats < 1:
         raise ValueError('epochs, warmup and repeats must be positive')
 
@@ -109,7 +104,7 @@ def benchmark(output, *,
     normalizer.to(device)
     network = PINN(n_input=5, n_output=4, n_hidden=config.N_HIDDEN, n_hidden_layers=config.N_HIDDEN_LAYERS,
                    normalizer=normalizer).to(device)
-    physics_system = IncompressibleLESRBC(use_jvp=use_jvp)
+    physics_system = IncompressibleLESRBC()
 
     optimizer = torch.optim.Adam(network.parameters(), lr=config.LEARNING_RATE)
     initial_model = deepcopy(network.state_dict())
@@ -128,7 +123,7 @@ def benchmark(output, *,
     
     report = dict(frames=frames, frame_count=frame_count, start_frame=start_frame,
                   end_frame=end_frame, physics=physics, bc=bc,
-                  use_jvp=use_jvp,
+                  derivatives="manual",
                   time_normalization={
                       'min': float(normalizer.parameters['coordinates']['min'][2]),
                       'span': float(normalizer.parameters['coordinates']['span'][2])},
@@ -157,7 +152,7 @@ def benchmark(output, *,
     print(f'Device: {device}; {frame_count} frames ({frames[0]}–{frames[-1]}); '
           f'warmup={warmup}; measured={epochs}; repeats={repeats}', flush=True)
     print(f'Simulations: {len(simulations)}; batch size: {batch_size}; '
-          f'batches: {len(batches)}; derivatives: {"jvp" if use_jvp else "autograd"}', flush=True)
+          f'batches: {len(batches)}; derivatives: manual', flush=True)
     print('Run without other training jobs on the same GPU for comparable timings.', flush=True)
 
     for repeat in range(repeats):
@@ -223,7 +218,6 @@ if __name__ == '__main__':
     parser.add_argument('--repeats', type=int, default=1, help='Use 2 to also measure in reverse arm order')
     parser.add_argument('--simulations', type=int, default=8, help='Copies of the trajectory loaded once')
     parser.add_argument('--batch-size', type=int, default=None, help='Simulations per batch; defaults to config')
-    parser.add_argument('--derivatives', choices=('autograd', 'jvp'), default=None, help='Defaults to config.USE_JVP')
     parser.add_argument('--device', choices=('cuda', 'cpu', 'mps'), default='cuda')
     parser.add_argument('--output', type=Path, default=config.ROOT / 'outputs' /
                         datetime.now().strftime('bc_benchmark_%Y%m%d_%H%M%S_%f'))
@@ -233,5 +227,4 @@ if __name__ == '__main__':
               repeats=args.repeats, device=args.device,
               start_frame=args.start_frame, end_frame=args.end_frame,
               physics=args.physics, bc=args.bc,
-              simulations=args.simulations, batch_size=args.batch_size,
-              derivatives=args.derivatives)
+              simulations=args.simulations, batch_size=args.batch_size)

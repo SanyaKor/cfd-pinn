@@ -37,7 +37,7 @@ def save_checkpoint(checkpoint_path, *, network, optimizer, normalizer,
             },
             "training_config": {
                 "optimizer": "Adam",
-                "use_jvp": getattr(config, "USE_JVP", False),
+                "derivatives": "manual",
                 "seed": getattr(config, "SEED", None),
                 "resume_from": str(config.RESUME_CHECKPOINT) if config.RESUME_CHECKPOINT else None,
                 "temperature_weight": config.TEMPERATURE_WEIGHT,

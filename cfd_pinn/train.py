@@ -4,7 +4,8 @@ from time import perf_counter
 import torch
 
 from cfd_pinn.physics.boundary_conditions import compute_batched_boundary_loss
-from cfd_pinn.physics.base import PhysicsSystem
+from cfd_pinn.physics.physics_system import PhysicsSystem
+from cfd_pinn.physics.rbc_equations import prepare_coefficients
 from cfd_pinn.pinn import PINN
 from cfd_pinn.data.batches import SimulationBatch
 
@@ -53,12 +54,12 @@ def train(
                            temperature=temperature_weight)
 
     network.train()
-    physics.set_predict_fn(network.predict_physical)
     parameters = tuple(p for p in network.parameters() if p.requires_grad)
 
     batch_layout = [
         (batch, len(batch.simulation_ids), len(batch.coords),
-         len(batch.simulation_ids) / (n_simulations * len(batch.coords)))
+         len(batch.simulation_ids) / (n_simulations * len(batch.coords)),
+         prepare_coefficients(batch.coords))
         for batch in batches
     ]
 
@@ -71,19 +72,19 @@ def train(
         optimizer.zero_grad(set_to_none=True)
         batch_metrics = []
 
-        for batch, batch_size, n_frames, weight in batch_layout:
+        for batch, batch_size, n_frames, weight, frame_coefficients in batch_layout:
             n_points = batch.points_per_frame
             metric_sums = batch.targets[0].new_zeros((batch_size, len(loss_names)))
 
             for frame_index in range(n_frames):
 
-                coords = batch.coords[frame_index].detach().requires_grad_()
+                coords = batch.coords[frame_index].detach()
                 targets = batch.targets[frame_index]
 
-                prediction = network(coords)
+                prediction, derivatives = network.forward_with_derivatives(coords)
+                residuals = physics.residuals(
+                    derivatives, coefficients=frame_coefficients[frame_index])
                 data_loss = (prediction - targets).square().reshape(batch_size, -1).mean(dim=1)
-                physical_prediction = network.normalizer.denormalize("fields", prediction)
-                residuals = physics.residuals(coords, physical_prediction)
 
                 physics_losses = {}
 

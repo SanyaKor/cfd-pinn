@@ -61,10 +61,8 @@ class BoundaryCondition(ABC):
         return prediction
 
     def _derivatives(self, coordinates, prediction, network):
-        physics_cache = getattr(getattr(network, "physics", None), "cachegrad", None)
-        derivatives = CacheGrad(fields=self.fields, axes=self.axes,
-                                use_jvp=getattr(physics_cache, "use_jvp", False))
-        derivatives.bind(coordinates, prediction, predict_fn=network.predict_physical)
+        derivatives = CacheGrad(fields=self.fields, axes=self.axes)
+        derivatives.bind(coordinates, prediction)
         return derivatives
 
 
@@ -206,14 +204,12 @@ class BoundaryBatch:
 def compute_batched_boundary_loss(network, frame: BoundaryBatch):
     """Share one forward per boundary across all simulations and conditions."""
     losses = [[] for _ in range(frame.simulation_count)]
-    physics_cache = getattr(getattr(network, "physics", None), "cachegrad", None)
 
     for boundary, points in frame.coordinates.items():
         coords = points.detach().requires_grad_(True)
         prediction = network.predict_physical(coords)
-        derivatives = CacheGrad(fields=frame.fields, axes=frame.axes,
-                                use_jvp=getattr(physics_cache, "use_jvp", False))
-        derivatives.bind(coords, prediction, predict_fn=network.predict_physical)
+        derivatives = CacheGrad(fields=frame.fields, axes=frame.axes)
+        derivatives.bind(coords, prediction)
 
         for simulation_index, rows, condition in frame.conditions[boundary]:
             residual = condition.function(prediction[rows], derivatives.for_rows(rows))

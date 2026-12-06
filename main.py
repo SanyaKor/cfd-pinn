@@ -65,7 +65,7 @@ def run(config=config):
     for batch in batches:
         batch.to(device)
 
-    physics = IncompressibleLESRBC(use_jvp=getattr(config, "USE_JVP", False))
+    physics = IncompressibleLESRBC()
     network = PINN(
         n_input=5,
         n_output=4,

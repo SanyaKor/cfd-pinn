@@ -56,18 +56,18 @@ def create_car_boundaries(snapshots, velocity: float ) -> BoundaryConditions:
     for boundary, axis in ((Boundary.LEFT, "y"), (Boundary.BOTTOM, "z")):
         value(boundary, "uy", velocity)
         value(boundary, "uz", 0.0)
-        function(boundary, lambda prediction, d, axis=axis: d.grad("p", [axis]))
+        function(boundary, lambda prediction, d, axis=axis: d.get("p", [axis]))
 
     # Top slip: no normal flow, zero normal gradient of tangential velocity/p.
     value(Boundary.TOP, "uz", 0.0)
-    function(Boundary.TOP, lambda prediction, d: d.grad("uy", ["z"]))
-    function(Boundary.TOP, lambda prediction, d: d.grad("p", ["z"]))
+    function(Boundary.TOP, lambda prediction, d: d.get("uy", ["z"]))
+    function(Boundary.TOP, lambda prediction, d: d.get("p", ["z"]))
 
     # Outlet p=0. inletOutlet velocity: zero gradient for outflow, U=0 for inflow.
     value(Boundary.RIGHT, "p", 0.0)
     for column, field in enumerate(("uy", "uz")):
         function(Boundary.RIGHT, lambda prediction, d, column=column, field=field: torch.where(
-            prediction[:, 0] < 0, prediction[:, column], d.grad(field, ["y"])
+            prediction[:, 0] < 0, prediction[:, column], d.get(field, ["y"])
         ))
 
     # Stationary car: no slip and zero pressure derivative along the local normal.
@@ -79,8 +79,8 @@ def create_car_boundaries(snapshots, velocity: float ) -> BoundaryConditions:
         normals = normals.to(prediction)
 
         return (
-                normals[:, 0] * derivatives.grad("p", ["y"])
-                + normals[:, 1] * derivatives.grad("p", ["z"])
+                normals[:, 0] * derivatives.get("p", ["y"])
+                + normals[:, 1] * derivatives.get("p", ["z"])
         )
 
     function(Boundary.CAR, car_pressure_residual)
