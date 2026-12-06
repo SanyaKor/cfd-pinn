@@ -1,13 +1,11 @@
 import torch
 from .normalizer import Normalizer
-from cfd_pinn.physics.base import PhysicsSystem
 
 class PINN(torch.nn.Module):
-    def __init__(self, n_input : int, n_hidden : int, n_output : int, n_hidden_layers : int, normalizer : Normalizer, physics : PhysicsSystem):
+    def __init__(self, n_input : int, n_hidden : int, n_output : int, n_hidden_layers : int, normalizer : Normalizer):
 
         super().__init__()
         self.normalizer = normalizer
-        self.physics = physics
 
         activation_function = torch.nn.Tanh
 

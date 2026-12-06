@@ -9,15 +9,6 @@ import torch
 
 from cfd_pinn.physics.cache_grad import CacheGrad
 
-#TODO
-# NEW IDEA
-# boundaries.add(
-#     ValueCondition,
-#     boundary=Boundary.LEFT,
-#     coordinates=left_points,
-#     values={"uy": inlet_velocity, "uz": 0.0},
-# )
-
 class Boundary(Enum):
     TOP = 1
     BOTTOM = 2
@@ -45,9 +36,10 @@ class BoundaryCondition(ABC):
         """Compute one residual row per boundary point."""
 
     def loss(self, network: torch.nn.Module) -> torch.Tensor:
+        return self.loss_from_residual(self.residual(network))
 
-        residual = self.residual(network)
-
+    def loss_from_residual(self, residual: torch.Tensor) -> torch.Tensor:
+        """Use the same validation and reduction for individual and batched calls."""
         if not isinstance(residual, torch.Tensor) or residual.ndim == 0 or residual.numel() == 0:
             raise ValueError("Residual must be a nonempty tensor with one row per point")
 
@@ -68,9 +60,11 @@ class BoundaryCondition(ABC):
 
         return prediction
 
-    def _derivatives(self, coordinates, prediction):
-        derivatives = CacheGrad(fields=self.fields, axes=self.axes)
-        derivatives.bind(coordinates, prediction)
+    def _derivatives(self, coordinates, prediction, network):
+        physics_cache = getattr(getattr(network, "physics", None), "cachegrad", None)
+        derivatives = CacheGrad(fields=self.fields, axes=self.axes,
+                                use_jvp=getattr(physics_cache, "use_jvp", False))
+        derivatives.bind(coordinates, prediction, predict_fn=network.predict_physical)
         return derivatives
 
 
@@ -81,6 +75,9 @@ class ValueCondition(BoundaryCondition):
 
     def residual(self, network: torch.nn.Module) -> torch.Tensor:
         prediction = self._predict(network, self.coordinates)
+        return self.function(prediction, None)
+
+    def function(self, prediction, derivatives):
         return prediction[:, self.fields.index(self.field)] - self.value
 
 
@@ -92,7 +89,7 @@ class FunctionCondition(BoundaryCondition):
     def residual(self, network: torch.nn.Module) -> torch.Tensor:
         coordinates = self.coordinates.detach().clone().requires_grad_(True)
         prediction = self._predict(network, coordinates)
-        derivatives = self._derivatives(coordinates, prediction)
+        derivatives = self._derivatives(coordinates, prediction, network)
         return self.function(prediction, derivatives)
 
 
@@ -130,8 +127,8 @@ class PeriodicCondition(BoundaryCondition):
         right_prediction = self._predict(network, right)
 
         if any(self.derivative_orders):
-            left_derivatives = self._derivatives(left, left_prediction)
-            right_derivatives = self._derivatives(right, right_prediction)
+            left_derivatives = self._derivatives(left, left_prediction, network)
+            right_derivatives = self._derivatives(right, right_prediction, network)
 
         residuals = []
 
@@ -150,44 +147,7 @@ class PeriodicCondition(BoundaryCondition):
 def compute_boundary_loss(network: torch.nn.Module, conditions: Sequence[BoundaryCondition]) -> torch.Tensor:
     if not conditions:
         raise ValueError("At least one boundary condition is required")
-
-    predictions = {}
-    losses = []
-
-    for condition in conditions:
-        # Keep periodic and custom conditions on their existing path.
-        if type(condition) not in (ValueCondition, FunctionCondition):
-            losses.append(condition.loss(network))
-            continue
-
-        key = (condition.boundary, condition.fields, condition.axes)
-
-        # Evaluate each boundary once per loss call.
-        if key not in predictions:
-            coords = condition.coordinates.detach().requires_grad_(True)
-            prediction = condition._predict(network, coords)
-            derivatives = condition._derivatives(coords, prediction)
-
-            predictions[key] = prediction, derivatives
-
-        prediction, derivatives = predictions[key]
-
-        if isinstance(condition, ValueCondition):
-            column = condition.fields.index(condition.field)
-            residual = prediction[:, column] - condition.value
-        else:
-            residual = condition.function(prediction, derivatives)
-
-        if (
-            not isinstance(residual, torch.Tensor)
-            or residual.ndim == 0
-            or residual.numel() == 0
-            or residual.shape[0] != len(condition.coordinates)
-        ):
-            raise ValueError("Residual must contain one row per boundary point")
-
-        losses.append(residual.square().mean())
-
+    losses = [condition.loss(network) for condition in conditions]
     return torch.stack(losses).sum()
 
 
@@ -217,47 +177,25 @@ class BoundaryConditions:
         return compute_boundary_loss(network, self.conditions)
 
 
-class DerivativeSlice:
-    """Expose one simulation's rows from shared derivatives."""
-
-    def __init__(self, derivatives, rows):
-        self.derivatives = derivatives
-        self.rows = rows
-
-    def grad(self, field, wrt=()):
-        return self.derivatives.grad(field, wrt)[self.rows]
-
-
-@dataclass
-class BoundaryPart:
-    simulation_index: int
-    rows: slice
-    conditions: list[BoundaryCondition]
-
-
-@dataclass
-class BoundaryGroup:
-    coords: torch.Tensor
-    fields: tuple[str, ...]
-    axes: tuple[str, ...]
-    parts: list[BoundaryPart]
-
-
 @dataclass
 class BoundaryBatch:
-    """Prepared boundary groups for one frame of a simulation batch."""
+    """One frame: combined points per boundary and conditions with their row ranges."""
 
-    simulations: list[BoundaryConditions]
-    groups: list[BoundaryGroup]
+    fields: tuple[str, ...]
+    axes: tuple[str, ...]
+    simulation_count: int
+    coordinates: dict[Boundary, torch.Tensor]
+
+    # Entries are (simulation index, rows in the combined tensor, condition).
+    conditions: dict[Boundary, list[tuple[int, slice, BoundaryCondition]]]
     separate_conditions: list[tuple[int, BoundaryCondition]]
 
     def to(self, device) -> None:
-        for group in self.groups:
-            group.coords = group.coords.to(device)
-            for part in group.parts:
-                coords = group.coords[part.rows]
-                for condition in part.conditions:
-                    condition.coordinates = coords
+        for boundary, points in self.coordinates.items():
+            points = points.to(device)
+            self.coordinates[boundary] = points
+            for _, rows, condition in self.conditions[boundary]:
+                condition.coordinates = points[rows]
 
         for _, condition in self.separate_conditions:
             condition.coordinates = condition.coordinates.to(device)
@@ -266,36 +204,20 @@ class BoundaryBatch:
 
 
 def compute_batched_boundary_loss(network, frame: BoundaryBatch):
-    """Evaluate prepared groups without concatenating or regrouping points."""
+    """Share one forward per boundary across all simulations and conditions."""
+    losses = [[] for _ in range(frame.simulation_count)]
+    physics_cache = getattr(getattr(network, "physics", None), "cachegrad", None)
 
-    losses = [[] for _ in frame.simulations]
-
-    for group in frame.groups:
-        coords = group.coords.detach().requires_grad_(True)
+    for boundary, points in frame.coordinates.items():
+        coords = points.detach().requires_grad_(True)
         prediction = network.predict_physical(coords)
-        derivatives = CacheGrad(fields=group.fields, axes=group.axes)
-        derivatives.bind(coords, prediction)
+        derivatives = CacheGrad(fields=frame.fields, axes=frame.axes,
+                                use_jvp=getattr(physics_cache, "use_jvp", False))
+        derivatives.bind(coords, prediction, predict_fn=network.predict_physical)
 
-        for part in group.parts:
-            part_prediction = prediction[part.rows]
-            part_derivatives = DerivativeSlice(derivatives, part.rows)
-
-            for condition in part.conditions:
-                if isinstance(condition, ValueCondition):
-                    column = group.fields.index(condition.field)
-                    residual = part_prediction[:, column] - condition.value
-                else:
-                    residual = condition.function(part_prediction, part_derivatives)
-
-                if (
-                    not isinstance(residual, torch.Tensor)
-                    or residual.ndim == 0
-                    or residual.numel() == 0
-                    or residual.shape[0] != len(part_prediction)
-                ):
-                    raise ValueError("Residual must contain one row per boundary point")
-
-                losses[part.simulation_index].append(residual.square().mean())
+        for simulation_index, rows, condition in frame.conditions[boundary]:
+            residual = condition.function(prediction[rows], derivatives.for_rows(rows))
+            losses[simulation_index].append(condition.loss_from_residual(residual))
 
     for simulation_index, condition in frame.separate_conditions:
         losses[simulation_index].append(condition.loss(network))
