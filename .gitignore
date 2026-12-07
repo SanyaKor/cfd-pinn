@@ -99,3 +99,8 @@ env/
 .idea/
 
 *.code-workspace
+
+# Local outputs, tests, and notebooks
+/outputs/
+/tests/
+notebooks/

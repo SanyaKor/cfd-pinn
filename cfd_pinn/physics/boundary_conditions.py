@@ -124,10 +124,18 @@ class PeriodicCondition(BoundaryCondition):
         left_prediction = self._predict(network, left)
         right_prediction = self._predict(network, right)
 
+        left_derivatives = right_derivatives = None
         if any(self.derivative_orders):
             left_derivatives = self._derivatives(left, left_prediction, network)
             right_derivatives = self._derivatives(right, right_prediction, network)
 
+        return self.residual_from_predictions(
+            left_prediction, right_prediction, left_derivatives, right_derivatives
+        )
+
+    def residual_from_predictions(self, left_prediction, right_prediction,
+                                  left_derivatives=None, right_derivatives=None):
+        """Use the same residual and reduction for individual and packed pairs."""
         residuals = []
 
         for field in self.periodic_fields:
@@ -187,6 +195,9 @@ class BoundaryBatch:
     # Entries are (simulation index, rows in the combined tensor, condition).
     conditions: dict[Boundary, list[tuple[int, slice, BoundaryCondition]]]
     separate_conditions: list[tuple[int, BoundaryCondition]]
+    periodic_coordinates: torch.Tensor | None = None
+    # Entries are (simulation index, left rows, right rows, condition).
+    periodic_conditions: list[tuple[int, slice, slice, PeriodicCondition]] = field(default_factory=list)
 
     def to(self, device) -> None:
         for boundary, points in self.coordinates.items():
@@ -200,19 +211,48 @@ class BoundaryBatch:
             if isinstance(condition, PeriodicCondition):
                 condition.paired_coordinates = condition.paired_coordinates.to(device)
 
+        if self.periodic_coordinates is not None:
+            self.periodic_coordinates = self.periodic_coordinates.to(device)
+            for _, left, right, condition in self.periodic_conditions:
+                condition.coordinates = self.periodic_coordinates[left]
+                condition.paired_coordinates = self.periodic_coordinates[right]
+
 
 def compute_batched_boundary_loss(network, frame: BoundaryBatch):
-    """Share one forward per boundary across all simulations and conditions."""
+    """Share wall forwards and one periodic forward; network rows must be independent."""
     losses = [[] for _ in range(frame.simulation_count)]
 
     for boundary, points in frame.coordinates.items():
-        coords = points.detach().requires_grad_(True)
+        needs_derivatives = any(isinstance(condition, FunctionCondition)
+                                for _, _, condition in frame.conditions[boundary])
+        coords = points.detach().requires_grad_(needs_derivatives)
         prediction = network.predict_physical(coords)
-        derivatives = CacheGrad(fields=frame.fields, axes=frame.axes)
-        derivatives.bind(coords, prediction)
+        derivatives = None
+        if needs_derivatives:
+            derivatives = CacheGrad(fields=frame.fields, axes=frame.axes)
+            derivatives.bind(coords, prediction)
 
         for simulation_index, rows, condition in frame.conditions[boundary]:
-            residual = condition.function(prediction[rows], derivatives.for_rows(rows))
+            selected = derivatives.for_rows(rows) if derivatives is not None else None
+            residual = condition.function(prediction[rows], selected)
+            losses[simulation_index].append(condition.loss_from_residual(residual))
+
+    if frame.periodic_conditions:
+        needs_derivatives = any(any(condition.derivative_orders)
+                                for _, _, _, condition in frame.periodic_conditions)
+        coords = frame.periodic_coordinates.detach().requires_grad_(needs_derivatives)
+        prediction = frame.periodic_conditions[0][3]._predict(network, coords)
+        derivatives = None
+        if needs_derivatives:
+            derivatives = CacheGrad(fields=frame.fields, axes=frame.axes)
+            derivatives.bind(coords, prediction)
+
+        for simulation_index, left, right, condition in frame.periodic_conditions:
+            residual = condition.residual_from_predictions(
+                prediction[left], prediction[right],
+                derivatives.for_rows(left) if derivatives is not None else None,
+                derivatives.for_rows(right) if derivatives is not None else None,
+            )
             losses[simulation_index].append(condition.loss_from_residual(residual))
 
     for simulation_index, condition in frame.separate_conditions:

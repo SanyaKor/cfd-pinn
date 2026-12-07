@@ -57,6 +57,9 @@ class CacheGrad:
 
         return result if self.rows is None else result[self.rows]
 
+    # Match the value/derivative accessor used by manual results and custom BCs.
+    get = grad
+
     def _autograd(self, field, axes):
 
         for order, axis in enumerate(axes):

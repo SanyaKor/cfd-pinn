@@ -28,7 +28,7 @@ class PINN(torch.nn.Module):
         return self.normalizer.denormalize('fields', prediction_normalized)
 
     def forward_with_derivatives(self, coords):
-        """Compute predictions and dx, dy, dt, dxx, dyy using the existing weights."""
+        """Compute predictions and dx, dy, dt, dxx, dyy for RBC physics."""
 
         normalizer = self.normalizer
         input_params = normalizer.parameters['coordinates']
@@ -41,8 +41,7 @@ class PINN(torch.nn.Module):
 
         values = normalizer.transform('coordinates', coords)
 
-        # Channels stay in this order throughout the network: dx, dy, dt, dxx, dyy.
-        # Second input derivatives are zero; Pr and Ra are fixed parameters.
+        # Channels: dx, dy, dt, dxx, dyy. Second input derivatives are zero.
         seed = coords.new_zeros((5, 5))
         axes = torch.arange(3, device=coords.device)
         seed[axes, axes] = 2 / input_params['span'][:3]
@@ -52,23 +51,20 @@ class PINN(torch.nn.Module):
             if isinstance(layer, torch.nn.Linear):
 
                 values = layer(values)
-                # Both derivative orders use the same weights, without bias.
-                # Keep all five channels together for one batched multiplication.
+                # Every derivative order uses the same weights, without bias.
                 derivatives = derivatives @ layer.weight.T
 
             elif isinstance(layer, torch.nn.Tanh):
-                input_first = derivatives[:3]  # z_x, z_y, z_t before tanh.
-                input_second = derivatives[3:]  # z_xx, z_yy before tanh.
-
+                input_first = derivatives[:3]
+                input_second = derivatives[3:]
                 values = values.tanh()
-                slope = 1 - values.square()       # tanh'(z).
-                curvature = -2 * values * slope  # tanh''(z).
+                slope = 1 - values.square()
+                curvature = -2 * values * slope
 
-                # First derivatives: h_x = tanh'(z) * z_x (also y and t).
+                # h_x = tanh'(z) * z_x; likewise for y and t.
                 first = slope * input_first
-                # Second derivatives: h_xx = tanh'(z)*z_xx + tanh''(z)*z_x**2.
+                # h_xx = tanh'(z) * z_xx + tanh''(z) * z_x**2.
                 second = slope * input_second + curvature * input_first[:2].square()
-
                 derivatives = torch.cat((first, second), dim=0)
 
             else:

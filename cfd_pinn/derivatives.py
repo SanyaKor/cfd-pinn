@@ -1,11 +1,12 @@
-"""Physical field values and coordinate derivatives computed by PINN."""
+"""Physical values and coordinate derivatives used by RBC equations."""
 from dataclasses import dataclass
 import torch
 from cfd_pinn.physics import rbc_equations
 
+
 @dataclass
 class Derivatives:
-    """Store computed derivatives and expose the grad() interface used by PDEs."""
+    """Retrieve values and already computed derivatives."""
 
     coords: torch.Tensor
     values: torch.Tensor
@@ -14,14 +15,13 @@ class Derivatives:
 
     def get(self, field, wrt=()):
         column = rbc_equations.FIELDS.index(field)
+        if isinstance(wrt, str):
+            raise TypeError("Pass axes as a sequence, for example ['x']")
         axes = tuple(wrt)
         if not axes:
             return self.values[:, column]
         if axes in (('x',), ('y',), ('t',)):
-            index = ('x', 'y', 't').index(axes[0])
-            return self.first[index, :, column]
+            return self.first[('x', 'y', 't').index(axes[0]), :, column]
         if axes in (('x', 'x'), ('y', 'y')):
-            index = ('x', 'y').index(axes[0])
-            return self.second[index, :, column]
+            return self.second[('x', 'y').index(axes[0]), :, column]
         raise ValueError(f'Unsupported derivative: {axes}')
-

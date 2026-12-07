@@ -127,9 +127,19 @@ def _prepare_boundaries(frames: Sequence[Sequence[BoundaryConditions]]) -> list[
 
         batch = BoundaryBatch(fields, axes, len(simulations), {}, {}, [])
         points, seen = {}, {}
+        periodic_points = []
+        periodic_offset = 0
         # Device transfers must not modify the source conditions.
         for simulation_index, boundaries in enumerate(deepcopy(list(simulations))):
             for condition in boundaries.conditions:
+                if type(condition) is PeriodicCondition:
+                    count = len(condition.coordinates)
+                    left = slice(periodic_offset, periodic_offset + count)
+                    right = slice(left.stop, left.stop + count)
+                    periodic_offset = right.stop
+                    periodic_points.extend((condition.coordinates, condition.paired_coordinates))
+                    batch.periodic_conditions.append((simulation_index, left, right, condition))
+                    continue
                 if type(condition) not in (ValueCondition, FunctionCondition):
                     batch.separate_conditions.append((simulation_index, condition))
                     continue
@@ -151,6 +161,8 @@ def _prepare_boundaries(frames: Sequence[Sequence[BoundaryConditions]]) -> list[
 
         batch.coordinates = {boundary: torch.cat(points[boundary])
                              for boundary in Boundary if boundary in points}
+        if periodic_points:
+            batch.periodic_coordinates = torch.cat(periodic_points)
         batches.append(batch)
     return batches
 

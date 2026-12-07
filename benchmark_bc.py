@@ -102,8 +102,17 @@ def benchmark(output, *,
         batch.to(device)
 
     normalizer.to(device)
+
+    #torch.set_float32_matmul_precision("high")
+
     network = PINN(n_input=5, n_output=4, n_hidden=config.N_HIDDEN, n_hidden_layers=config.N_HIDDEN_LAYERS,
                    normalizer=normalizer).to(device)
+
+    network.forward_with_derivatives = torch.compile(
+        network.forward_with_derivatives
+    )
+
+
     physics_system = IncompressibleLESRBC()
 
     optimizer = torch.optim.Adam(network.parameters(), lr=config.LEARNING_RATE)
