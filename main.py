@@ -86,9 +86,8 @@ def run(config=config):
         previous_epochs = saved.get("total_epochs", saved["epochs"])
         print(f"Resumed after {previous_epochs} epochs; running {config.EPOCHS} more")
 
-    if getattr(config, "COMPILE_PHYSICS", False):
-        network.forward_with_derivatives = torch.compile(network.forward_with_derivatives)
-        print("Compiled physics forward; BC uses eager forward and CacheGrad")
+    network.forward_with_derivatives = torch.compile(network.forward_with_derivatives)
+    print("Compiled physics forward; BC uses eager forward and CacheGrad")
 
     print(f"Frames: {len(config.SNAPSHOT_INDICES)}; epochs: {config.EPOCHS}; "
           f"checkpoint interval: {interval}; BC weight: {config.BOUNDARY_WEIGHT}")
