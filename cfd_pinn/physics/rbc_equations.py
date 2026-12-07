@@ -9,32 +9,39 @@ import torch
 AXES = ("x", "y", "t", "Pr", "Ra")
 FIELDS = ("ux", "uy", "p", "b")
 
-
 @torch.no_grad()
 def compute_coefficients(coordinates):
+
     pr = coordinates[:, AXES.index("Pr")]
     ra = coordinates[:, AXES.index("Ra")]
+
     return torch.sqrt(pr / ra), torch.rsqrt(ra * pr)
 
 
 def prepare_coefficients(frames):
+
     reference = frames[0]
     shared = compute_coefficients(reference)
+
     return [shared if torch.equal(frame[:, 3:5], reference[:, 3:5])
             else compute_coefficients(frame) for frame in frames]
 
 
 def continuity_residual(derivatives):
+
     # Equation 1: incompressibility (u = ux, v = uy).
     # du/dx + dv/dy = 0.
+
     dudx = derivatives.get("ux", ["x"])
     dvdy = derivatives.get("uy", ["y"])
 
     return dudx + dvdy
 
 def momentum_residuals(derivatives, nu=None):
+
     if nu is None:
         nu, _ = compute_coefficients(derivatives.coords)
+
     u, v = derivatives.get("ux"), derivatives.get("uy")
 
     # Equation 2a: horizontal momentum.

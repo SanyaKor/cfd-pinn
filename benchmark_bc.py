@@ -158,11 +158,23 @@ def benchmark(output, *,
         temporary.replace(output / 'report.json')
     save()
 
-    print(f'Device: {device}; {frame_count} frames ({frames[0]}–{frames[-1]}); '
-          f'warmup={warmup}; measured={epochs}; repeats={repeats}', flush=True)
-    print(f'Simulations: {len(simulations)}; batch size: {batch_size}; '
-          f'batches: {len(batches)}; derivatives: manual', flush=True)
-    print('Run without other training jobs on the same GPU for comparable timings.', flush=True)
+    device_label = f'{device} ({report["gpu_name"]})' if report['gpu_name'] else str(device)
+    print(
+        '\n' + '=' * 60 + '\n'
+        '  TRAINING BENCHMARK\n'
+        + '-' * 60 + '\n'
+        f'  Device       : {device_label}\n'
+        f'  Frames       : {frame_count} ({frames[0]}–{frames[-1]})\n'
+        f'  Simulations  : {len(simulations)}\n'
+        f'  Batch size   : {batch_size} ({len(batches)} batches)\n'
+        f'  Physics / BC : {physics} / {bc}\n'
+        f'  Warmup       : {warmup} epochs (excluded)\n'
+        f'  Measurement  : {epochs} epochs x {repeats} repeats\n'
+        f'  Report       : {output / "report.json"}\n'
+        + '=' * 60 + '\n'
+        '  For comparable timings, run without other GPU training jobs.\n',
+        flush=True,
+    )
 
     for repeat in range(repeats):
 
